@@ -196,23 +196,29 @@ public final class AsyncSemaphore: @unchecked Sendable {
             // we use a recursive lock.
             lock()
             
-            // We're no longer waiting for a signal
-            value += 1
-            if let index = suspensions.firstIndex(where: { $0 === suspension }) {
-                suspensions.remove(at: index)
-            }
-            
             if case let .suspendedUnlessCancelled(continuation) = suspension.state {
+                guard let index = suspensions.firstIndex(where: { $0 === suspension }) else {
+                    // Too late: `signal` has removed the suspension, and resumes
+                    // the continuation. Resuming it again would be undefined
+                    // behavior, and the signal is already counted.
+                    unlock()
+                    return
+                }
+                
                 // Late cancellation: the task is cancelled while waiting
-                // from the semaphore. Resume with a CancellationError.
+                // from the semaphore. We're no longer waiting for a signal.
+                // Resume with a CancellationError.
+                value += 1
+                suspensions.remove(at: index)
                 unlock()
                 continuation.resume(throwing: CancellationError())
             } else {
                 // Early cancellation: waitUnlessCancelled() is called from
-                // a cancelled task.
+                // a cancelled task. We won't wait for a signal.
                 //
                 // The next step is the `withTaskCancellationHandler`
                 // operation closure right above.
+                value += 1
                 suspension.state = .cancelled
                 unlock()
             }

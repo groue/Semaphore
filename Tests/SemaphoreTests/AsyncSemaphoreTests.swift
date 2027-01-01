@@ -244,6 +244,45 @@ final class AsyncSemaphoreTests: XCTestCase {
         await fulfillment(of: [ex], timeout: 0.5)
     }
     
+    // Regression test for <https://github.com/groue/Semaphore/issues/18>
+    func test_that_cancellation_right_after_signal_is_ignored() async {
+        let sem = AsyncSemaphore(value: 0)
+        
+        for _ in 0..<10_000 {
+            // Given a task that waits for the semaphore,
+            let task = Task {
+                try await sem.waitUnlessCancelled()
+            }
+            await Task.yield()
+            
+            // When the task is cancelled right after a signal,
+            let resumed = sem.signal()
+            task.cancel()
+            
+            // Then it does not throw if the signal has resumed it.
+            if case .failure = await task.result {
+                XCTAssertFalse(resumed)
+                // Consume the signal
+                await sem.wait()
+            }
+        }
+        
+        // And all signals are consumed: the next task is suspended...
+        let ex1 = expectation(description: "wait")
+        ex1.isInverted = true
+        let ex2 = expectation(description: "woken")
+        Task {
+            await sem.wait()
+            ex1.fulfill()
+            ex2.fulfill()
+        }
+        await fulfillment(of: [ex1], timeout: 0.5)
+        
+        // ... until the next signal.
+        sem.signal()
+        await fulfillment(of: [ex2], timeout: 0.5)
+    }
+    
     // Test that semaphore can limit the number of concurrent executions of
     // an actor method.
     func test_semaphore_as_a_resource_limiter_on_actor_method() async {
